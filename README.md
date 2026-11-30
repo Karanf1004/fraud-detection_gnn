@@ -49,3 +49,24 @@ Tune the GNNs with a validation split, repeat over several seeds, test GraphSAGE
 
 ## How to run
 Install: torch, torch_geometric, pandas, scikit-learn, shap, matplotlib. Then run: python run_all.py (the dataset downloads automatically on first use; expect 10 to 20 minutes on CPU).
+
+## Demo
+
+A small Flask app lets you review a transaction: its fraud score, whether it would be flagged, and the five features that contributed most (SHAP). A model-health table shows recall and alert volume by time step, so the collapse after step 43 is visible.
+
+A flagged transaction:
+
+![Flagged transaction](docs/demo.png)
+
+A fraud the model missed (score 0.000, in the period after the break):
+
+![Missed fraud](docs/demo_missed.png)
+
+To run it:
+
+```
+python build_demo.py   # trains the Random Forest and saves models/ (not stored in the repo)
+python app.py          # then open http://127.0.0.1:5000
+```
+
+The demo uses the Random Forest trained on steps 1-34. It is an educational demo on a public benchmark, not a production system.
