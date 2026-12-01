@@ -52,83 +52,822 @@ def explain(i, k=5):
     } for f in order]
 
 
+def render_gauge_svg(score, threshold=THRESHOLD):
+    """Generates an accessible, responsive horizontal gauge SVG from 0 to 1 with threshold."""
+    w, h = 600, 80
+    pad_x = 45
+    track_w = w - 2 * pad_x
+    track_y = 28
+    track_h = 16
+    score_clamped = max(0.0, min(1.0, float(score)))
+    is_flagged = score >= threshold
+    fill_w = max(4.0, score_clamped * track_w)
+    fill_color = "#dc2626" if is_flagged else "#16a34a"
+    score_x = pad_x + score_clamped * track_w
+    thresh_x = pad_x + threshold * track_w
+
+    svg = [
+        f'<svg class="gauge-svg" viewBox="0 0 {w} {h}" style="width:100%;height:auto;" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Fraud score gauge: {score:.3f}">'
+        f'<rect x="{pad_x}" y="{track_y}" width="{track_w}" height="{track_h}" rx="{track_h/2}" class="svg-track"/>'
+        f'<rect x="{pad_x}" y="{track_y}" width="{fill_w}" height="{track_h}" rx="{track_h/2}" fill="{fill_color}"/>'
+        f'<line x1="{thresh_x}" y1="{track_y - 6}" x2="{thresh_x}" y2="{track_y + track_h + 6}" stroke="#dc2626" stroke-width="2.5" stroke-dasharray="4,2"/>'
+        f'<text x="{thresh_x}" y="{track_y - 10}" text-anchor="middle" font-size="11" font-weight="700" fill="#dc2626">Alert Threshold ({threshold:.1f})</text>'
+        f'<circle cx="{score_x}" cy="{track_y + track_h/2}" r="8" fill="{fill_color}" stroke="#ffffff" stroke-width="2.5"/>'
+    ]
+
+    for tick in [0.0, 0.25, 0.5, 0.75, 1.0]:
+        tx = pad_x + tick * track_w
+        svg.append(f'<line x1="{tx}" y1="{track_y + track_h}" x2="{tx}" y2="{track_y + track_h + 5}" stroke="currentColor" stroke-width="1.2" class="svg-tick"/>')
+        fw = "bold" if tick == threshold else "normal"
+        svg.append(f'<text x="{tx}" y="{track_y + track_h + 18}" text-anchor="middle" font-size="11" font-weight="{fw}" class="svg-text">{tick:.2f}</text>')
+
+    svg.append('</svg>')
+    return "".join(svg)
+
+
+def render_shap_svg(explanation):
+    """Generates an inline horizontal bar chart SVG for top SHAP features."""
+    w, h = 720, 250
+    left_margin = 205
+    right_margin = 175
+    plot_w = w - left_margin - right_margin
+    cx = left_margin + plot_w / 2
+    half_w = plot_w / 2
+
+    max_mag = max([abs(e["shap"]) for e in explanation] + [0.02]) * 1.15
+
+    svg = [
+        f'<svg class="shap-svg" viewBox="0 0 {w} {h}" style="width:100%;height:auto;" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="SHAP feature contributions">'
+        f'<text x="{left_margin - 10}" y="20" text-anchor="end" font-size="11" font-weight="700" class="svg-text-muted">Feature & Value</text>'
+        f'<text x="{cx - 65}" y="20" text-anchor="middle" font-size="11" font-weight="600" fill="#2563eb">← Away from Fraud</text>'
+        f'<text x="{cx + 65}" y="20" text-anchor="middle" font-size="11" font-weight="600" fill="#dc2626">Toward Fraud →</text>'
+        f'<text x="{cx + half_w + 12}" y="20" text-anchor="start" font-size="11" font-weight="700" class="svg-text-muted">SHAP Impact</text>'
+        f'<line x1="{cx}" y1="30" x2="{cx}" y2="235" stroke="currentColor" stroke-width="1.5" class="svg-zero-line"/>'
+    ]
+
+    for idx, e in enumerate(explanation):
+        y_center = 52 + idx * 37
+        shap_val = e["shap"]
+        bar_len = min(half_w, (abs(shap_val) / max_mag) * half_w)
+        is_toward = shap_val > 0
+        bar_color = "#dc2626" if is_toward else "#2563eb"
+        direction_label = "toward fraud" if is_toward else "away from fraud"
+
+        svg.append(f'<line x1="{left_margin}" y1="{y_center}" x2="{left_margin + plot_w}" y2="{y_center}" stroke="currentColor" stroke-width="1" stroke-dasharray="2,3" class="svg-guide-line"/>')
+
+        group_badge = e["group"]
+        svg.append(
+            f'<text x="{left_margin - 10}" y="{y_center - 2}" text-anchor="end" font-size="12" font-weight="600" class="svg-text">'
+            f'Feature {e["feature"]} '
+            f'<tspan font-size="10" font-weight="normal" class="svg-tag">[{group_badge}]</tspan>'
+            f'</text>'
+        )
+        svg.append(
+            f'<text x="{left_margin - 10}" y="{y_center + 12}" text-anchor="end" font-size="10.5" class="svg-text-muted">'
+            f'val: {e["value"]:.3f}'
+            f'</text>'
+        )
+
+        bx = cx if is_toward else cx - bar_len
+        svg.append(f'<rect x="{bx}" y="{y_center - 10}" width="{max(2.5, bar_len)}" height="19" rx="3" fill="{bar_color}"><title>{direction_label}: {shap_val:+.4f}</title></rect>')
+
+        svg.append(
+            f'<text x="{cx + half_w + 12}" y="{y_center + 4}" text-anchor="start" font-size="11.5" font-weight="600" fill="{bar_color}">'
+            f'{shap_val:+.3f} <tspan font-size="10" font-weight="normal" class="svg-text-muted">({direction_label})</tspan>'
+            f'</text>'
+        )
+
+    svg.append('</svg>')
+    return "".join(svg)
+
+
+def render_health_svg(health_data, break_step=BREAK_STEP):
+    """Generates an inline SVG bar chart comparing illicit vs caught by time step with shaded break zone."""
+    w, h = 760, 290
+    pad_left = 50
+    pad_right = 20
+    pad_top = 45
+    pad_bottom = 50
+    plot_w = w - pad_left - pad_right
+    plot_h = h - pad_top - pad_bottom
+
+    max_y = 250
+    n_steps = len(health_data)
+    step_w = plot_w / n_steps
+
+    svg = [
+        f'<svg class="health-svg" viewBox="0 0 {w} {h}" style="width:100%;height:auto;" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Model health by time step">'
+    ]
+
+    for y_val in [0, 50, 100, 150, 200, 250]:
+        y_pos = pad_top + plot_h - (y_val / max_y) * plot_h
+        svg.append(f'<line x1="{pad_left}" y1="{y_pos}" x2="{pad_left + plot_w}" y2="{y_pos}" stroke="currentColor" stroke-width="1" class="svg-grid"/>')
+        svg.append(f'<text x="{pad_left - 8}" y="{y_pos + 4}" text-anchor="end" font-size="10" class="svg-text-muted">{y_val}</text>')
+
+    break_idx = None
+    for i, row in enumerate(health_data):
+        if row["step"] >= break_step:
+            break_idx = i
+            break
+
+    if break_idx is not None:
+        break_x = pad_left + break_idx * step_w
+        break_w = pad_left + plot_w - break_x
+        svg.append(f'<rect x="{break_x}" y="{pad_top}" width="{break_w}" height="{plot_h}" class="svg-break-zone"/>')
+        svg.append(f'<line x1="{break_x}" y1="{pad_top}" x2="{break_x}" y2="{pad_top + plot_h}" stroke="#dc2626" stroke-width="2" stroke-dasharray="4,3"/>')
+        svg.append(f'<rect x="{break_x + 6}" y="{pad_top + 6}" width="235" height="22" rx="4" class="svg-break-badge-bg"/>')
+        svg.append(f'<text x="{break_x + 14}" y="{pad_top + 21}" font-size="11" font-weight="700" fill="#dc2626">⚠️ Step 43+: Model stops catching fraud</text>')
+
+    bar_width = 13
+    for i, row in enumerate(health_data):
+        cx = pad_left + (i + 0.5) * step_w
+        step = row["step"]
+        illicit = row["illicit"]
+        caught = row["caught"]
+
+        h_illicit = (illicit / max_y) * plot_h
+        y_illicit = pad_top + plot_h - h_illicit
+
+        svg.append(f'<rect x="{cx - bar_width - 1}" y="{y_illicit}" width="{bar_width}" height="{h_illicit}" rx="2" fill="#64748b"><title>Step {step}: {illicit} illicit</title></rect>')
+        h_caught = (caught / max_y) * plot_h
+        caught_fill = "#10b981" if step < break_step else "#dc2626"
+        if caught > 0:
+            bar_h_caught = max(2.0, h_caught)
+            y_caught = pad_top + plot_h - bar_h_caught
+            svg.append(f'<rect x="{cx + 1}" y="{y_caught}" width="{bar_width}" height="{bar_h_caught}" rx="2" fill="{caught_fill}"><title>Step {step}: {caught} caught (Recall: {row["recall"]})</title></rect>')
+        else:
+            svg.append(f'<text x="{cx + 1 + bar_width / 2}" y="{pad_top + plot_h - 4}" text-anchor="middle" font-size="9" font-weight="700" fill="{caught_fill}"><title>Step {step}: 0 caught (Recall: {row["recall"]})</title>0</text>')
+
+        is_break = step >= break_step
+        label_class = "svg-break-step" if is_break else "svg-text"
+        svg.append(f'<text x="{cx}" y="{pad_top + plot_h + 18}" text-anchor="middle" font-size="11" class="{label_class}">{step}</text>')
+
+    svg.append(f'<text x="{pad_left + plot_w/2}" y="{pad_top + plot_h + 38}" text-anchor="middle" font-size="11" font-weight="600" class="svg-text-muted">Elliptic Time Step (Steps 35–49)</text>')
+
+    # Legend
+    svg.append(f'<rect x="{pad_left}" y="14" width="12" height="12" rx="2" fill="#64748b"/>')
+    svg.append(f'<text x="{pad_left + 16}" y="24" font-size="11" class="svg-text">Total Illicit</text>')
+
+    svg.append(f'<rect x="{pad_left + 105}" y="14" width="12" height="12" rx="2" fill="#10b981"/>')
+    svg.append(f'<text x="{pad_left + 121}" y="24" font-size="11" class="svg-text">Caught Fraud</text>')
+
+    svg.append(f'<rect x="{pad_left + 225}" y="14" width="16" height="12" rx="2" class="svg-legend-break"/>')
+    svg.append(f'<text x="{pad_left + 247}" y="24" font-size="11" class="svg-text">Drift Zone (&ge; Step 43)</text>')
+
+    svg.append('</svg>')
+    return "".join(svg)
+
+
 PAGE = """
 <!doctype html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Fraud review demo</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Fraud Review Demo &mdash; Elliptic Benchmark</title>
 <style>
-  body { font-family: system-ui, sans-serif; max-width: 860px; margin: 2rem auto; padding: 0 1rem; color: #222; }
-  h1 { margin-bottom: 0.2rem; }
-  .sub { color: #666; margin-top: 0; }
-  .card { border: 1px solid #ddd; border-radius: 8px; padding: 1rem 1.2rem; margin: 1rem 0; }
-  .flag { color: #b00020; font-weight: 700; }
-  .ok { color: #1b6e2d; font-weight: 700; }
-  table { border-collapse: collapse; width: 100%; }
-  th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid #eee; }
-  tr.after td { background: #fdeaea; }
-  a.chip { display: inline-block; margin: 2px 6px 2px 0; padding: 2px 8px; border: 1px solid #ccc; border-radius: 12px; text-decoration: none; color: #0b5; font-size: 0.9rem; }
-  .note { color: #666; font-size: 0.85rem; }
-  input[type=number] { padding: 4px; width: 9rem; }
+  :root {
+    --bg-page: #f8fafc;
+    --bg-card: #ffffff;
+    --bg-card-subtle: #f8fafc;
+    --border: #e2e8f0;
+    --border-strong: #cbd5e1;
+    --text-main: #0f172a;
+    --text-muted: #64748b;
+    --text-faint: #94a3b8;
+    --primary: #2563eb;
+    --primary-hover: #1d4ed8;
+    --primary-light: #eff6ff;
+    --flag-bg: #fef2f2;
+    --flag-text: #b91c1c;
+    --flag-border: #fecaca;
+    --ok-bg: #f0fdf4;
+    --ok-text: #15803d;
+    --ok-border: #bbf7d0;
+    --chip-flag-bg: #eff6ff;
+    --chip-flag-text: #1d4ed8;
+    --chip-flag-border: #bfdbfe;
+    --chip-missed-bg: #fffbeb;
+    --chip-missed-text: #b45309;
+    --chip-missed-border: #fde68a;
+    --shadow-card: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -2px rgba(0, 0, 0, 0.03);
+    --shadow-sm: 0 1px 3px 0 rgba(0, 0, 0, 0.05);
+    --track-bg: #e2e8f0;
+    --grid-line: #e2e8f0;
+    --guide-line: #f1f5f9;
+    --break-zone: rgba(239, 68, 68, 0.08);
+    --break-badge: rgba(239, 68, 68, 0.12);
+    --table-break-bg: #fef2f2;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg-page: #0b0f19;
+      --bg-card: #111827;
+      --bg-card-subtle: #1a2234;
+      --border: #374151;
+      --border-strong: #4b5563;
+      --text-main: #f9fafb;
+      --text-muted: #9ca3af;
+      --text-faint: #6b7280;
+      --primary: #3b82f6;
+      --primary-hover: #60a5fa;
+      --primary-light: #1e293b;
+      --flag-bg: #450a0a;
+      --flag-text: #f87171;
+      --flag-border: #7f1d1d;
+      --ok-bg: #052e16;
+      --ok-text: #4ade80;
+      --ok-border: #14532d;
+      --chip-flag-bg: #1e293b;
+      --chip-flag-text: #93c5fd;
+      --chip-flag-border: #3b82f6;
+      --chip-missed-bg: #451a03;
+      --chip-missed-text: #fcd34d;
+      --chip-missed-border: #b45309;
+      --shadow-card: 0 4px 6px -1px rgba(0, 0, 0, 0.4), 0 2px 4px -2px rgba(0, 0, 0, 0.3);
+      --shadow-sm: 0 1px 3px 0 rgba(0, 0, 0, 0.4);
+      --track-bg: #374151;
+      --grid-line: #374151;
+      --guide-line: #1f2937;
+      --break-zone: rgba(239, 68, 68, 0.18);
+      --break-badge: rgba(239, 68, 68, 0.25);
+      --table-break-bg: rgba(239, 68, 68, 0.15);
+    }
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, "Helvetica Neue", sans-serif;
+    background-color: var(--bg-page);
+    color: var(--text-main);
+    max-width: 900px;
+    margin: 0 auto;
+    padding: 2rem 1.25rem 3rem 1.25rem;
+    line-height: 1.5;
+  }
+
+  /* Typography */
+  h1 { font-size: 1.85rem; font-weight: 800; margin: 0 0 0.4rem 0; letter-spacing: -0.02em; }
+  h2 { font-size: 1.35rem; font-weight: 700; margin: 0 0 0.8rem 0; letter-spacing: -0.01em; }
+  h3 { font-size: 1.05rem; font-weight: 600; margin: 1.2rem 0 0.5rem 0; }
+  p { margin: 0 0 0.8rem 0; }
+  .lead { font-size: 1.05rem; color: var(--text-muted); margin-bottom: 1.25rem; }
+
+  /* Cards */
+  .card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 1.5rem;
+    margin-bottom: 1.5rem;
+    box-shadow: var(--shadow-card);
+  }
+
+  /* Info / Explainer Box */
+  .info-box {
+    background: var(--bg-card-subtle);
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--primary);
+    border-radius: 8px;
+    padding: 1rem 1.25rem;
+    margin: 1.25rem 0;
+  }
+  .info-box-title {
+    font-weight: 700;
+    font-size: 0.95rem;
+    margin-bottom: 0.4rem;
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    color: var(--text-main);
+  }
+  .info-box p { font-size: 0.9rem; color: var(--text-muted); margin-bottom: 0.4rem; }
+  .info-box p:last-child { margin-bottom: 0; }
+
+  /* Form & Lookup */
+  .lookup-form {
+    display: flex;
+    gap: 0.75rem;
+    align-items: center;
+    flex-wrap: wrap;
+    margin-bottom: 1.25rem;
+  }
+  .lookup-form label {
+    font-weight: 600;
+    font-size: 0.95rem;
+    color: var(--text-main);
+  }
+  .input-group {
+    display: flex;
+    gap: 0.5rem;
+    flex-grow: 1;
+    max-width: 420px;
+  }
+  input[type="number"] {
+    flex-grow: 1;
+    padding: 0.55rem 0.85rem;
+    font-size: 0.95rem;
+    background: var(--bg-card);
+    color: var(--text-main);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    outline: none;
+    transition: border-color 0.15s ease;
+  }
+  input[type="number"]:focus {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
+  }
+  button[type="submit"] {
+    background: var(--primary);
+    color: #ffffff;
+    font-weight: 600;
+    font-size: 0.95rem;
+    border: none;
+    border-radius: 8px;
+    padding: 0.55rem 1.2rem;
+    cursor: pointer;
+    transition: background 0.15s ease;
+    white-space: nowrap;
+  }
+  button[type="submit"]:hover { background: var(--primary-hover); }
+
+  /* Chips */
+  .chips-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    border-top: 1px solid var(--border);
+    padding-top: 1rem;
+  }
+  .chip-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    font-size: 0.88rem;
+  }
+  .chip-label {
+    font-weight: 600;
+    color: var(--text-muted);
+    min-width: 170px;
+  }
+  .chips-container {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+  a.chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.25rem 0.75rem;
+    border-radius: 20px;
+    text-decoration: none;
+    font-size: 0.85rem;
+    font-weight: 600;
+    transition: transform 0.1s ease, box-shadow 0.1s ease;
+  }
+  a.chip:hover { transform: translateY(-1px); box-shadow: var(--shadow-sm); }
+  a.chip-flag {
+    background: var(--chip-flag-bg);
+    color: var(--chip-flag-text);
+    border: 1px solid var(--chip-flag-border);
+  }
+  a.chip-missed {
+    background: var(--chip-missed-bg);
+    color: var(--chip-missed-text);
+    border: 1px solid var(--chip-missed-border);
+  }
+  a.chip.active {
+    outline: 2px solid var(--primary);
+    outline-offset: 1px;
+    font-weight: 800;
+  }
+
+  /* Badges & Status */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.35rem 0.85rem;
+    border-radius: 6px;
+    font-size: 0.88rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+  }
+  .badge-flagged {
+    background: var(--flag-bg);
+    color: var(--flag-text);
+    border: 1px solid var(--flag-border);
+  }
+  .badge-ok {
+    background: var(--ok-bg);
+    color: var(--ok-text);
+    border: 1px solid var(--ok-border);
+  }
+
+  /* Result Header Hero */
+  .result-hero {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 1rem;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 1.25rem;
+    margin-bottom: 1.25rem;
+  }
+  .result-title-group h2 { margin-bottom: 0.25rem; }
+  .result-score-block {
+    text-align: right;
+  }
+  .score-value {
+    font-size: 2.25rem;
+    font-weight: 800;
+    line-height: 1.1;
+    margin-bottom: 0.35rem;
+  }
+  .score-flagged { color: #dc2626; }
+  .score-ok { color: #16a34a; }
+
+  /* Metadata Grid */
+  .meta-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 1rem;
+    margin: 1.25rem 0;
+  }
+  .meta-card {
+    background: var(--bg-card-subtle);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 0.75rem 1rem;
+  }
+  .meta-card-label {
+    font-size: 0.75rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-muted);
+    margin-bottom: 0.25rem;
+  }
+  .meta-card-val {
+    font-size: 1.05rem;
+    font-weight: 700;
+    color: var(--text-main);
+  }
+  .truth-illicit { color: #dc2626; font-weight: 800; }
+  .truth-licit { color: #16a34a; font-weight: 800; }
+
+  /* Tables */
+  .table-wrapper {
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    margin: 1rem 0;
+  }
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    font-size: 0.88rem;
+  }
+  th, td {
+    text-align: left;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  th {
+    background: var(--bg-card-subtle);
+    color: var(--text-muted);
+    font-weight: 600;
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+  tr:last-child td { border-bottom: none; }
+  tr.after td {
+    background: var(--table-break-bg);
+  }
+
+  /* Collapsible */
+  details.health-details {
+    margin-top: 1rem;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-card-subtle);
+  }
+  summary.health-summary {
+    padding: 0.75rem 1rem;
+    font-weight: 600;
+    font-size: 0.9rem;
+    cursor: pointer;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    user-select: none;
+    color: var(--text-main);
+  }
+  summary.health-summary:hover {
+    color: var(--primary);
+  }
+  .details-content {
+    padding: 0.5rem 1rem 1rem 1rem;
+    background: var(--bg-card);
+    border-top: 1px solid var(--border);
+  }
+
+  /* Notes */
+  .note {
+    color: var(--text-muted);
+    font-size: 0.82rem;
+    line-height: 1.45;
+    margin: 0.75rem 0 0 0;
+  }
+  .honesty-callout {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+    background: var(--bg-card-subtle);
+    border-left: 3px solid var(--border-strong);
+    padding: 0.6rem 0.85rem;
+    border-radius: 4px;
+    margin-top: 0.85rem;
+  }
+
+  /* Alerts */
+  .alert-error {
+    background: var(--flag-bg);
+    border: 1px solid var(--flag-border);
+    color: var(--flag-text);
+    padding: 1rem 1.25rem;
+    border-radius: 10px;
+    margin-bottom: 1.5rem;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .empty-state {
+    text-align: center;
+    padding: 2.5rem 1rem;
+    color: var(--text-muted);
+  }
+  .empty-state-icon {
+    font-size: 2.2rem;
+    margin-bottom: 0.5rem;
+  }
+
+  /* SVG Styling */
+  svg { display: block; overflow: visible; }
+  .svg-track { fill: var(--track-bg); }
+  .svg-grid { stroke: var(--grid-line); }
+  .svg-guide-line { stroke: var(--guide-line); }
+  .svg-text { fill: var(--text-main); }
+  .svg-text-muted { fill: var(--text-muted); }
+  .svg-tag { fill: var(--text-faint); }
+  .svg-tick { stroke: var(--border-strong); }
+  .svg-zero-line { stroke: var(--border-strong); }
+  .svg-break-zone { fill: var(--break-zone); }
+  .svg-break-badge-bg { fill: var(--break-badge); }
+  .svg-break-step { fill: #dc2626; font-weight: 700; }
+  .svg-legend-break { fill: var(--break-zone); stroke: #dc2626; stroke-dasharray: 3,2; }
+
+  /* Footer */
+  footer {
+    text-align: center;
+    padding-top: 1.5rem;
+    border-top: 1px solid var(--border);
+    margin-top: 2rem;
+  }
+
+  @media (max-width: 640px) {
+    body { padding: 1.25rem 0.75rem; }
+    .card { padding: 1rem; }
+    .result-hero { flex-direction: column; align-items: flex-start; }
+    .result-score-block { text-align: left; }
+    .chip-label { min-width: 100%; }
+    .input-group { max-width: 100%; }
+  }
 </style>
 </head>
 <body>
-<h1>Fraud review demo</h1>
-<p class="sub">Random Forest trained on time steps 1-34, scoring transactions from steps 35-49 (Elliptic Bitcoin dataset).</p>
 
-<div class="card">
-  <form method="get">
-    <label>Transaction (node) ID:</label>
-    <input type="number" name="node" value="{{ node if node is not none else '' }}">
-    <button type="submit">Score it</button>
-  </form>
-  <p>Highest-scored:
-    {% for n in top_scored %}<a class="chip" href="/?node={{ n }}">{{ n }}</a>{% endfor %}
-  </p>
-  <p>Late-period fraud the model missed:
-    {% for n in late_missed %}<a class="chip" href="/?node={{ n }}">{{ n }}</a>{% endfor %}
-  </p>
-</div>
+<header>
+  <h1>Fraud Review Demo</h1>
+  <p class="lead">Random Forest trained on time steps 1-34, scoring transactions from steps 35-49 (Elliptic Bitcoin dataset).</p>
 
-{% if error %}
-<div class="card"><b>{{ error }}</b></div>
-{% endif %}
+  <div class="info-box">
+    <div class="info-box-title">
+      <span>ℹ️</span> What am I looking at?
+    </div>
+    <p>This demo simulates an AML fraud analyst's investigation console evaluating Bitcoin transactions on a temporal benchmark.</p>
+    <p>The model evaluates 165 anonymized graph features (93 local transaction features + 72 neighbor-aggregated features from connected payment flows). The model was trained strictly on historical steps 1&ndash;34, then deployed on test steps 35&ndash;49 to observe how static machine learning performs over time.</p>
+  </div>
+</header>
 
-{% if result %}
-<div class="card">
-  <h2>Transaction {{ result.node }} (time step {{ result.step }})</h2>
-  <p>Fraud score: <b>{{ "%.3f"|format(result.score) }}</b> &mdash;
-    {% if result.flagged %}<span class="flag">FLAGGED</span>{% else %}<span class="ok">not flagged</span>{% endif %}
-    (threshold {{ threshold }})</p>
-  <p>Connections: {{ result.in_deg }} incoming, {{ result.out_deg }} outgoing payment flows.</p>
-  <p class="note">Ground truth label (known only because this is a benchmark): <b>{{ "illicit" if result.truth else "licit" }}</b></p>
-  <h3>Top 5 features behind this score</h3>
-  <table>
-    <tr><th>Feature</th><th>Type</th><th>Value</th><th>Effect</th></tr>
-    {% for e in result.explanation %}
-    <tr><td>{{ e.feature }}</td><td>{{ e.group }}</td><td>{{ "%.3f"|format(e.value) }}</td>
-        <td>{{ "%+.3f"|format(e.shap) }} ({{ e.direction }})</td></tr>
-    {% endfor %}
-  </table>
-  <p class="note">The dataset's features are anonymized, so they can't be given business names. SHAP shows what the model relies on, not what causes fraud.</p>
-</div>
-{% endif %}
+<main>
+  <!-- Lookup Card -->
+  <div class="card">
+    <h2>Transaction Lookup</h2>
+    <form class="lookup-form" method="get">
+      <label for="node-input">Transaction (node) ID:</label>
+      <div class="input-group">
+        <input type="number" id="node-input" name="node" placeholder="e.g. 137542" value="{{ node if node is not none else '' }}">
+        <button type="submit">Score Transaction</button>
+      </div>
+    </form>
 
-<div class="card">
-  <h2>Model health by time step</h2>
-  <p class="note">Shaded rows are after the break at step 43, where the model stops catching fraud. Watching alert volume fall while fraud continues is a warning sign that needs no labels.</p>
-  <table>
-    <tr><th>Step</th><th>Illicit</th><th>Alerts</th><th>Caught</th><th>Recall</th></tr>
-    {% for h in health %}
-    <tr class="{{ 'after' if h.after_break else '' }}">
-      <td>{{ h.step }}</td><td>{{ h.illicit }}</td><td>{{ h.alerts }}</td><td>{{ h.caught }}</td><td>{{ h.recall }}</td>
-    </tr>
-    {% endfor %}
-  </table>
-</div>
+    <div class="chips-section">
+      <div class="chip-row">
+        <span class="chip-label">Highest-scored flags:</span>
+        <div class="chips-container">
+          {% for n in top_scored %}
+          <a class="chip chip-flag {{ 'active' if node == n else '' }}" href="/?node={{ n }}">{{ n }}</a>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="chip-row">
+        <span class="chip-label">Late-period missed fraud:</span>
+        <div class="chips-container">
+          {% for n in late_missed %}
+          <a class="chip chip-missed {{ 'active' if node == n else '' }}" href="/?node={{ n }}">{{ n }}</a>
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+  </div>
 
-<p class="note">Educational demo on a public benchmark. Single model, single run, default settings; not a production system.</p>
+  <!-- Error Alert -->
+  {% if error %}
+  <div class="alert-error" role="alert">
+    <span>⚠️</span>
+    <span>{{ error }}</span>
+  </div>
+  {% endif %}
+
+  <!-- Result Card -->
+  {% if result %}
+  <div class="card">
+    <div class="result-hero">
+      <div class="result-title-group">
+        <h2>Transaction {{ result.node }}</h2>
+        <p class="note" style="margin: 0;">Evaluation period &bull; Time Step {{ result.step }} (Test window: steps 35&ndash;49)</p>
+      </div>
+      <div class="result-score-block">
+        <div class="score-value {{ 'score-flagged' if result.flagged else 'score-ok' }}">
+          {{ "%.3f"|format(result.score) }}
+        </div>
+        <div>
+          {% if result.flagged %}
+          <span class="badge badge-flagged">⚠️ FLAGGED (HIGH RISK)</span>
+          {% else %}
+          <span class="badge badge-ok">✓ NOT FLAGGED (LOW RISK)</span>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+
+    <!-- Horizontal Gauge SVG -->
+    <div style="margin: 1.5rem 0 1rem 0;">
+      <h3 style="margin-top: 0; margin-bottom: 0.25rem;">Fraud Risk Gauge</h3>
+      <p class="note" style="margin-top: 0;">Threshold is set at {{ threshold }} (scores &ge; {{ threshold }} trigger an alert):</p>
+      {{ result.gauge_svg|safe }}
+    </div>
+
+    <!-- Metadata Grid -->
+    <div class="meta-grid">
+      <div class="meta-card">
+        <div class="meta-card-label">Time Step</div>
+        <div class="meta-card-val">Step {{ result.step }}</div>
+      </div>
+      <div class="meta-card">
+        <div class="meta-card-label">Payment Connections</div>
+        <div class="meta-card-val">{{ result.in_deg }} in &bull; {{ result.out_deg }} out</div>
+      </div>
+      <div class="meta-card">
+        <div class="meta-card-label">Ground Truth Label</div>
+        <div class="meta-card-val">
+          {% if result.truth == 1 %}
+          <span class="truth-illicit">ILLICIT (FRAUD)</span>
+          {% else %}
+          <span class="truth-licit">LICIT (LEGITIMATE)</span>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+
+    <div class="honesty-callout">
+      <span>📌</span>
+      <p class="note" style="margin: 0;">Ground truth label (known only because this is a benchmark): <b>{{ "illicit" if result.truth else "licit" }}</b>.</p>
+    </div>
+
+    <!-- SHAP Section -->
+    <div style="margin-top: 1.75rem; border-top: 1px solid var(--border); padding-top: 1.25rem;">
+      <h3 style="margin-top: 0;">Top 5 features behind this score (SHAP Analysis)</h3>
+      <p class="note" style="margin-top: 0;">Red bars represent features pushing the prediction toward fraud; blue bars push away from fraud.</p>
+
+      {{ result.shap_svg|safe }}
+
+      <div class="table-wrapper">
+        <table>
+          <thead>
+            <tr>
+              <th>Feature</th>
+              <th>Category</th>
+              <th>Standardized Value</th>
+              <th>SHAP Contribution</th>
+              <th>Direction</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for e in result.explanation %}
+            <tr>
+              <td><b>Feature {{ e.feature }}</b></td>
+              <td><span class="badge" style="background: var(--bg-card-subtle); color: var(--text-muted); font-size: 0.75rem; padding: 2px 6px;">{{ e.group }}</span></td>
+              <td>{{ "%.3f"|format(e.value) }}</td>
+              <td style="font-weight: 700; color: {{ '#dc2626' if e.shap > 0 else '#2563eb' }};">{{ "%+.3f"|format(e.shap) }}</td>
+              <td>{{ e.direction }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="honesty-callout">
+        <span>ℹ️</span>
+        <p class="note" style="margin: 0;">The dataset's features are anonymized, so they can't be given business names. SHAP shows what the model relies on, not what causes fraud.</p>
+      </div>
+    </div>
+  </div>
+  {% elif not error %}
+  <!-- Empty State when first landing -->
+  <div class="card empty-state">
+    <div class="empty-state-icon">🔍</div>
+    <h3>No Transaction Selected</h3>
+    <p>Select a transaction chip above (such as <b>137542</b> or <b>201238</b>) or enter an ID to review fraud scoring and model explanations.</p>
+  </div>
+  {% endif %}
+
+  <!-- Model Health Card -->
+  <div class="card">
+    <h2>Model Health by Time Step</h2>
+    <p class="note">Shaded rows and region are after the break at step 43, where the model stops catching fraud. Watching alert volume fall while fraud continues is a warning sign that needs no labels.</p>
+
+    <!-- Health Chart SVG -->
+    <div style="margin: 1.25rem 0;">
+      {{ health_svg|safe }}
+    </div>
+
+    <!-- Collapsible Table -->
+    <details class="health-details">
+      <summary class="health-summary">
+        <span>View Full Health Metrics Table (Steps 35&ndash;49)</span>
+        <span style="font-size: 0.85rem; color: var(--text-muted);">Toggle ▾</span>
+      </summary>
+      <div class="details-content">
+        <div class="table-wrapper" style="margin: 0.5rem 0 0 0;">
+          <table>
+            <thead>
+              <tr>
+                <th>Step</th>
+                <th>Illicit</th>
+                <th>Alerts</th>
+                <th>Caught</th>
+                <th>Recall</th>
+                <th>Period Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for h in health %}
+              <tr class="{{ 'after' if h.after_break else '' }}">
+                <td><b>Step {{ h.step }}</b></td>
+                <td>{{ h.illicit }}</td>
+                <td>{{ h.alerts }}</td>
+                <td>{{ h.caught }}</td>
+                <td><b>{{ h.recall }}</b></td>
+                <td>
+                  {% if h.after_break %}
+                  <span style="color: #dc2626; font-size: 0.8rem; font-weight: 700;">⚠️ Concept Drift (Recall Collapse)</span>
+                  {% else %}
+                  <span style="color: #16a34a; font-size: 0.8rem; font-weight: 600;">Normal Detection</span>
+                  {% endif %}
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </details>
+  </div>
+</main>
+
+<footer>
+  <p class="note">Educational demo on a public benchmark. Single model, single run, default settings; not a production system.</p>
+</footer>
+
 </body>
 </html>
 """
@@ -138,31 +877,44 @@ app = Flask(__name__)
 
 @app.route("/")
 def index():
-    node_arg = request.args.get("node", "").strip()
+    node_raw = request.args.get("node")
     result, error, node = None, None, None
-    if node_arg:
-        try:
-            node = int(node_arg)
-        except ValueError:
-            error = "Please enter a whole number."
+
+    if node_raw is not None:
+        node_str = node_raw.strip()
+        if not node_str:
+            error = "Please enter a transaction ID to look up."
         else:
-            if node not in position:
-                error = f"Node {node} is not in the test period (steps 35-49). Try one of the suggested IDs."
+            try:
+                node = int(node_str)
+            except ValueError:
+                error = "Please enter a valid whole number for the transaction ID."
             else:
-                i = position[node]
-                result = {
-                    "node": node,
-                    "step": int(steps[i]),
-                    "score": float(prob[i]),
-                    "flagged": bool(prob[i] >= THRESHOLD),
-                    "in_deg": int(in_deg[i]),
-                    "out_deg": int(out_deg[i]),
-                    "truth": int(y[i]),
-                    "explanation": explain(i),
-                }
+                if node not in position:
+                    error = f"Node {node} is not in the test period (steps 35-49). Try one of the suggested IDs."
+                else:
+                    i = position[node]
+                    score = float(prob[i])
+                    explanation = explain(i)
+                    result = {
+                        "node": node,
+                        "step": int(steps[i]),
+                        "score": score,
+                        "flagged": bool(score >= THRESHOLD),
+                        "in_deg": int(in_deg[i]),
+                        "out_deg": int(out_deg[i]),
+                        "truth": int(y[i]),
+                        "explanation": explanation,
+                        "gauge_svg": render_gauge_svg(score, THRESHOLD),
+                        "shap_svg": render_shap_svg(explanation),
+                    }
+
+    health_svg = render_health_svg(health, BREAK_STEP)
+
     return render_template_string(
         PAGE, result=result, error=error, node=node, threshold=THRESHOLD,
         health=health, top_scored=top_scored, late_missed=late_missed,
+        health_svg=health_svg,
     )
 
 
