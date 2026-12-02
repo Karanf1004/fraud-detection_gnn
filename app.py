@@ -1,3 +1,4 @@
+import math
 import joblib
 import numpy as np
 import shap
@@ -12,6 +13,10 @@ rf = joblib.load("models/rf.joblib")
 d = np.load("models/demo_data.npz")
 ids, X, y, steps, prob = d["ids"], d["X"], d["y"], d["steps"], d["prob"]
 in_deg, out_deg = d["in_deg"], d["out_deg"]
+has_graph_data = ("edge_src" in d.files and "edge_dst" in d.files and "all_prob" in d.files)
+edge_src = d["edge_src"] if has_graph_data else None
+edge_dst = d["edge_dst"] if has_graph_data else None
+all_prob = d["all_prob"] if has_graph_data else None
 
 explainer = shap.TreeExplainer(rf)
 position = {int(n): i for i, n in enumerate(ids)}     # node id -> row in the arrays
@@ -71,7 +76,7 @@ def render_gauge_svg(score, threshold=THRESHOLD):
         f'<rect x="{pad_x}" y="{track_y}" width="{track_w}" height="{track_h}" rx="{track_h/2}" class="svg-track"/>'
         f'<rect x="{pad_x}" y="{track_y}" width="{fill_w}" height="{track_h}" rx="{track_h/2}" fill="{fill_color}"/>'
         f'<line x1="{thresh_x}" y1="{track_y - 6}" x2="{thresh_x}" y2="{track_y + track_h + 6}" stroke="#dc2626" stroke-width="2.5" stroke-dasharray="4,2"/>'
-        f'<text x="{thresh_x}" y="{track_y - 10}" text-anchor="middle" font-size="11" font-weight="700" fill="#dc2626">Alert Threshold ({threshold:.1f})</text>'
+        f'<text x="{thresh_x}" y="{track_y - 10}" text-anchor="middle" font-size="11" font-weight="700" class="svg-danger-text">Alert Threshold ({threshold:.1f})</text>'
         f'<circle cx="{score_x}" cy="{track_y + track_h/2}" r="8" fill="{fill_color}" stroke="#ffffff" stroke-width="2.5"/>'
     ]
 
@@ -99,8 +104,8 @@ def render_shap_svg(explanation):
     svg = [
         f'<svg class="shap-svg" viewBox="0 0 {w} {h}" style="width:100%;height:auto;" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="SHAP feature contributions">'
         f'<text x="{left_margin - 10}" y="20" text-anchor="end" font-size="11" font-weight="700" class="svg-text-muted">Feature & Value</text>'
-        f'<text x="{cx - 65}" y="20" text-anchor="middle" font-size="11" font-weight="600" fill="#2563eb">← Away from Fraud</text>'
-        f'<text x="{cx + 65}" y="20" text-anchor="middle" font-size="11" font-weight="600" fill="#dc2626">Toward Fraud →</text>'
+        f'<text x="{cx - 65}" y="20" text-anchor="middle" font-size="11" font-weight="600" class="svg-blue-text">← Away from Fraud</text>'
+        f'<text x="{cx + 65}" y="20" text-anchor="middle" font-size="11" font-weight="600" class="svg-danger-text">Toward Fraud →</text>'
         f'<text x="{cx + half_w + 12}" y="20" text-anchor="start" font-size="11" font-weight="700" class="svg-text-muted">SHAP Impact</text>'
         f'<line x1="{cx}" y1="30" x2="{cx}" y2="235" stroke="currentColor" stroke-width="1.5" class="svg-zero-line"/>'
     ]
@@ -131,8 +136,9 @@ def render_shap_svg(explanation):
         bx = cx if is_toward else cx - bar_len
         svg.append(f'<rect x="{bx}" y="{y_center - 10}" width="{max(2.5, bar_len)}" height="19" rx="3" fill="{bar_color}"><title>{direction_label}: {shap_val:+.4f}</title></rect>')
 
+        impact_class = "svg-danger-text" if is_toward else "svg-blue-text"
         svg.append(
-            f'<text x="{cx + half_w + 12}" y="{y_center + 4}" text-anchor="start" font-size="11.5" font-weight="600" fill="{bar_color}">'
+            f'<text x="{cx + half_w + 12}" y="{y_center + 4}" text-anchor="start" font-size="11.5" font-weight="600" class="{impact_class}">'
             f'{shap_val:+.3f} <tspan font-size="10" font-weight="normal" class="svg-text-muted">({direction_label})</tspan>'
             f'</text>'
         )
@@ -175,8 +181,8 @@ def render_health_svg(health_data, break_step=BREAK_STEP):
         break_w = pad_left + plot_w - break_x
         svg.append(f'<rect x="{break_x}" y="{pad_top}" width="{break_w}" height="{plot_h}" class="svg-break-zone"/>')
         svg.append(f'<line x1="{break_x}" y1="{pad_top}" x2="{break_x}" y2="{pad_top + plot_h}" stroke="#dc2626" stroke-width="2" stroke-dasharray="4,3"/>')
-        svg.append(f'<rect x="{break_x + 6}" y="{pad_top + 6}" width="235" height="22" rx="4" class="svg-break-badge-bg"/>')
-        svg.append(f'<text x="{break_x + 14}" y="{pad_top + 21}" font-size="11" font-weight="700" fill="#dc2626">⚠️ Step 43+: Model stops catching fraud</text>')
+        svg.append(f'<rect x="{break_x + 6}" y="{pad_top + 6}" width="282" height="22" rx="4" class="svg-break-badge-bg"/>')
+        svg.append(f'<text x="{break_x + 14}" y="{pad_top + 21}" font-size="11" font-weight="700" class="svg-danger-text">⚠️ Step 43+: Model almost stops catching fraud</text>')
 
     bar_width = 13
     for i, row in enumerate(health_data):
@@ -213,6 +219,168 @@ def render_health_svg(health_data, break_step=BREAK_STEP):
 
     svg.append(f'<rect x="{pad_left + 225}" y="14" width="16" height="12" rx="2" class="svg-legend-break"/>')
     svg.append(f'<text x="{pad_left + 247}" y="24" font-size="11" class="svg-text">Drift Zone (&ge; Step 43)</text>')
+
+    svg.append('</svg>')
+    return "".join(svg)
+
+
+def get_neighbors(node, limit=12):
+    """Return up to `limit` direct neighbors sorted by model fraud score, plus total count."""
+    if not has_graph_data:
+        return None, 0
+    in_nodes = edge_src[edge_dst == node]
+    out_nodes = edge_dst[edge_src == node]
+    nbr_map = {}
+    for u in in_nodes:
+        uid = int(u)
+        if uid == node:
+            continue
+        entry = nbr_map.setdefault(uid, {"id": uid, "in": False, "out": False, "score": float(all_prob[uid])})
+        entry["in"] = True
+    for v in out_nodes:
+        vid = int(v)
+        if vid == node:
+            continue
+        entry = nbr_map.setdefault(vid, {"id": vid, "in": False, "out": False, "score": float(all_prob[vid])})
+        entry["out"] = True
+    neighbors = sorted(nbr_map.values(), key=lambda item: (-item["score"], item["id"]))
+    return neighbors[:limit], len(neighbors)
+
+
+def score_color(score, threshold=THRESHOLD):
+    """Return high-contrast fill color for a model fraud score in [0, 1]."""
+    if score >= threshold:
+        return "#dc2626"
+    if score >= 0.25:
+        return "#b45309"
+    return "#15803d"
+
+
+def render_neighborhood_svg(node, score, neighbors, total_neighbors):
+    """Generates an inline SVG showing the transaction, up to 12 neighbors, and flow arrows."""
+    if neighbors is None:
+        return (
+            '<div class="neighbor-empty">'
+            'Neighborhood graph data is not in <code>models/demo_data.npz</code> yet. '
+            'Re-run <code>build_demo.py</code> to generate the edge list and node scores.'
+            '</div>'
+        )
+    if not neighbors:
+        return (
+            f'<div class="neighbor-empty">'
+            f'Transaction {node} has no incoming or outgoing neighbors in the graph.'
+            f'</div>'
+        )
+
+    w, h = 680, 345
+    cx, cy = 340.0, 185.0
+    rx, ry = 175.0, 110.0
+    r_center = 32.0
+    r_nbr = 20.0
+    k = len(neighbors)
+
+    svg = [
+        f'<svg class="neighbor-svg" viewBox="0 0 {w} {h}" style="width:100%;height:auto;" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Direct payment neighborhood of transaction {node}">',
+        '<defs>',
+        '<marker id="nbr-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">',
+        '<path d="M 0 1 L 9 5 L 0 9 z" class="svg-arrow-head"/>',
+        '</marker>',
+        '</defs>',
+        # Legend row
+        '<circle cx="24" cy="18" r="6" fill="#15803d"/>',
+        '<text x="35" y="22" font-size="11" class="svg-text">Low (&lt; 0.25)</text>',
+        '<circle cx="132" cy="18" r="6" fill="#b45309"/>',
+        '<text x="143" y="22" font-size="11" class="svg-text">Moderate (0.25–0.49)</text>',
+        '<circle cx="282" cy="18" r="6" fill="#dc2626"/>',
+        '<text x="293" y="22" font-size="11" class="svg-text">Flagged (&ge; 0.50)</text>',
+        '<line x1="418" y1="18" x2="446" y2="18" stroke-width="1.8" class="svg-arrow-line" marker-end="url(#nbr-arrow)"/>',
+        '<text x="454" y="22" font-size="11" class="svg-text">Payment flow</text>',
+    ]
+
+    if total_neighbors > k:
+        svg.append(
+            f'<text x="{w - 14}" y="22" text-anchor="end" font-size="10.5" class="svg-text-muted">'
+            f'Showing {k} of {total_neighbors} neighbors</text>'
+        )
+
+    positions = []
+    for idx, nbr in enumerate(neighbors):
+        if k == 1:
+            angle = math.pi if (nbr["in"] and not nbr["out"]) else 0.0
+        else:
+            angle = -math.pi / 2 + (2.0 * math.pi * idx) / k
+        nx = cx + rx * math.cos(angle)
+        ny = cy + ry * math.sin(angle)
+        positions.append((nbr, nx, ny))
+
+    # Draw directional arrows first so circles sit cleanly on top
+    for nbr, nx, ny in positions:
+        dx = nx - cx
+        dy = ny - cy
+        dist = math.hypot(dx, dy) or 1.0
+        ux, uy = dx / dist, dy / dist
+        both = nbr["in"] and nbr["out"]
+        px, py = (-uy * 5.0, ux * 5.0) if both else (0.0, 0.0)
+
+        if nbr["in"]:
+            x1 = nx - ux * (r_nbr + 3.0) - px
+            y1 = ny - uy * (r_nbr + 3.0) - py
+            x2 = cx + ux * (r_center + 6.0) - px
+            y2 = cy + uy * (r_center + 6.0) - py
+            svg.append(
+                f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
+                f'stroke-width="1.8" class="svg-arrow-line" marker-end="url(#nbr-arrow)">'
+                f'<title>Incoming payment: Tx {nbr["id"]} → Tx {node}</title></line>'
+            )
+
+        if nbr["out"]:
+            x1 = cx + ux * (r_center + 3.0) + px
+            y1 = cy + uy * (r_center + 3.0) + py
+            x2 = nx - ux * (r_nbr + 6.0) + px
+            y2 = ny - uy * (r_nbr + 6.0) + py
+            svg.append(
+                f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
+                f'stroke-width="1.8" class="svg-arrow-line" marker-end="url(#nbr-arrow)">'
+                f'<title>Outgoing payment: Tx {node} → Tx {nbr["id"]}</title></line>'
+            )
+
+    # Center node
+    center_fill = score_color(score)
+    svg.append(
+        f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r_center + 4.5:.1f}" fill="none" stroke="{center_fill}" stroke-width="2" stroke-dasharray="4,2"/>'
+        f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r_center:.1f}" fill="{center_fill}" class="svg-node-border" stroke-width="2.5">'
+        f'<title>Selected Tx {node} — Model score: {score:.3f}</title></circle>'
+        f'<text x="{cx:.1f}" y="{cy - 4:.1f}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">Tx {node}</text>'
+        f'<text x="{cx:.1f}" y="{cy + 12:.1f}" text-anchor="middle" font-size="12" font-weight="800" fill="#ffffff">{score:.2f}</text>'
+    )
+
+    # Neighbor nodes + labels
+    for nbr, nx, ny in positions:
+        dx = nx - cx
+        dy = ny - cy
+        dist = math.hypot(dx, dy) or 1.0
+        ux, uy = dx / dist, dy / dist
+        nbr_fill = score_color(nbr["score"])
+        flow_txt = "incoming & outgoing" if (nbr["in"] and nbr["out"]) else ("incoming" if nbr["in"] else "outgoing")
+
+        svg.append(
+            f'<circle cx="{nx:.1f}" cy="{ny:.1f}" r="{r_nbr:.1f}" fill="{nbr_fill}" class="svg-node-border" stroke-width="2">'
+            f'<title>Neighbor Tx {nbr["id"]} ({flow_txt}) — Model score: {nbr["score"]:.3f}</title></circle>'
+            f'<text x="{nx:.1f}" y="{ny + 4:.1f}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">{nbr["score"]:.2f}</text>'
+        )
+
+        if abs(ux) >= 0.35:
+            lx = nx + (r_nbr + 8.0) * (1.0 if ux > 0 else -1.0)
+            ly = ny + 4.0
+            anchor = "start" if ux > 0 else "end"
+        else:
+            lx = nx
+            ly = (ny - r_nbr - 8.0) if uy < 0 else (ny + r_nbr + 16.0)
+            anchor = "middle"
+
+        svg.append(
+            f'<text x="{lx:.1f}" y="{ly:.1f}" text-anchor="{anchor}" font-size="11" font-weight="600" class="svg-text-muted">#{nbr["id"]}</text>'
+        )
 
     svg.append('</svg>')
     return "".join(svg)
@@ -258,6 +426,9 @@ PAGE = """
     --break-zone: rgba(239, 68, 68, 0.08);
     --break-badge: rgba(239, 68, 68, 0.12);
     --table-break-bg: #fef2f2;
+    --danger-text: #dc2626;
+    --success-text: #16a34a;
+    --blue-text: #2563eb;
   }
 
   @media (prefers-color-scheme: dark) {
@@ -268,16 +439,16 @@ PAGE = """
       --border: #374151;
       --border-strong: #4b5563;
       --text-main: #f9fafb;
-      --text-muted: #9ca3af;
-      --text-faint: #6b7280;
+      --text-muted: #cbd5e1;
+      --text-faint: #b8c4d4;
       --primary: #3b82f6;
       --primary-hover: #60a5fa;
       --primary-light: #1e293b;
       --flag-bg: #450a0a;
-      --flag-text: #f87171;
+      --flag-text: #fca5a5;
       --flag-border: #7f1d1d;
       --ok-bg: #052e16;
-      --ok-text: #4ade80;
+      --ok-text: #86efac;
       --ok-border: #14532d;
       --chip-flag-bg: #1e293b;
       --chip-flag-text: #93c5fd;
@@ -293,6 +464,9 @@ PAGE = """
       --break-zone: rgba(239, 68, 68, 0.18);
       --break-badge: rgba(239, 68, 68, 0.25);
       --table-break-bg: rgba(239, 68, 68, 0.15);
+      --danger-text: #f87171;
+      --success-text: #4ade80;
+      --blue-text: #60a5fa;
     }
   }
 
@@ -489,8 +663,8 @@ PAGE = """
     line-height: 1.1;
     margin-bottom: 0.35rem;
   }
-  .score-flagged { color: #dc2626; }
-  .score-ok { color: #16a34a; }
+  .score-flagged { color: var(--danger-text); }
+  .score-ok { color: var(--success-text); }
 
   /* Metadata Grid */
   .meta-grid {
@@ -518,8 +692,11 @@ PAGE = """
     font-weight: 700;
     color: var(--text-main);
   }
-  .truth-illicit { color: #dc2626; font-weight: 800; }
-  .truth-licit { color: #16a34a; font-weight: 800; }
+  .truth-illicit { color: var(--danger-text); font-weight: 800; }
+  .truth-licit { color: var(--success-text); font-weight: 800; }
+  .text-danger { color: var(--danger-text); }
+  .text-success { color: var(--success-text); }
+  .text-blue { color: var(--blue-text); }
 
   /* Tables */
   .table-wrapper {
@@ -631,8 +808,22 @@ PAGE = """
   .svg-zero-line { stroke: var(--border-strong); }
   .svg-break-zone { fill: var(--break-zone); }
   .svg-break-badge-bg { fill: var(--break-badge); }
-  .svg-break-step { fill: #dc2626; font-weight: 700; }
+  .svg-break-step { fill: var(--danger-text); font-weight: 700; }
+  .svg-danger-text { fill: var(--danger-text); }
+  .svg-blue-text { fill: var(--blue-text); }
   .svg-legend-break { fill: var(--break-zone); stroke: #dc2626; stroke-dasharray: 3,2; }
+  .svg-arrow-line { stroke: var(--border-strong); }
+  .svg-arrow-head { fill: var(--border-strong); }
+  .svg-node-border { stroke: var(--bg-card); }
+  .neighbor-empty {
+    background: var(--bg-card-subtle);
+    border: 1px dashed var(--border-strong);
+    border-radius: 8px;
+    padding: 1rem 1.25rem;
+    color: var(--text-muted);
+    font-size: 0.9rem;
+    text-align: center;
+  }
 
   /* Footer */
   footer {
@@ -663,7 +854,7 @@ PAGE = """
       <span>ℹ️</span> What am I looking at?
     </div>
     <p>This demo simulates an AML fraud analyst's investigation console evaluating Bitcoin transactions on a temporal benchmark.</p>
-    <p>The model evaluates 165 anonymized graph features (93 local transaction features + 72 neighbor-aggregated features from connected payment flows). The model was trained strictly on historical steps 1&ndash;34, then deployed on test steps 35&ndash;49 to observe how static machine learning performs over time.</p>
+    <p>The model evaluates 165 anonymized graph features (93 local transaction features + 72 neighbor-aggregated features from connected payment flows). The model was trained strictly on historical steps 1&ndash;34, then evaluated on test steps 35&ndash;49 to observe how static machine learning performs over time.</p>
   </div>
 </header>
 
@@ -763,6 +954,13 @@ PAGE = """
       <p class="note" style="margin: 0;">Ground truth label (known only because this is a benchmark): <b>{{ "illicit" if result.truth else "licit" }}</b>.</p>
     </div>
 
+    <!-- Neighborhood Graph Section -->
+    <div style="margin-top: 1.75rem; border-top: 1px solid var(--border); padding-top: 1.25rem;">
+      <h3 style="margin-top: 0; margin-bottom: 0.35rem;">Direct Payment Neighborhood</h3>
+      {{ result.neighbor_svg|safe }}
+      <p class="note">One-hop payment neighbors around transaction {{ result.node }}, showing incoming/outgoing flow direction and model fraud scores (ground truth is omitted because neighbor labels may be unknown).</p>
+    </div>
+
     <!-- SHAP Section -->
     <div style="margin-top: 1.75rem; border-top: 1px solid var(--border); padding-top: 1.25rem;">
       <h3 style="margin-top: 0;">Top 5 features behind this score (SHAP Analysis)</h3>
@@ -776,7 +974,7 @@ PAGE = """
             <tr>
               <th>Feature</th>
               <th>Category</th>
-              <th>Standardized Value</th>
+              <th>Value</th>
               <th>SHAP Contribution</th>
               <th>Direction</th>
             </tr>
@@ -785,9 +983,9 @@ PAGE = """
             {% for e in result.explanation %}
             <tr>
               <td><b>Feature {{ e.feature }}</b></td>
-              <td><span class="badge" style="background: var(--bg-card-subtle); color: var(--text-muted); font-size: 0.75rem; padding: 2px 6px;">{{ e.group }}</span></td>
+              <td><span class="badge" style="background: var(--bg-card-subtle); color: var(--text-muted); border: 1px solid var(--border); font-size: 0.75rem; padding: 2px 6px;">{{ e.group }}</span></td>
               <td>{{ "%.3f"|format(e.value) }}</td>
-              <td style="font-weight: 700; color: {{ '#dc2626' if e.shap > 0 else '#2563eb' }};">{{ "%+.3f"|format(e.shap) }}</td>
+              <td class="{{ 'text-danger' if e.shap > 0 else 'text-blue' }}" style="font-weight: 700;">{{ "%+.3f"|format(e.shap) }}</td>
               <td>{{ e.direction }}</td>
             </tr>
             {% endfor %}
@@ -813,7 +1011,7 @@ PAGE = """
   <!-- Model Health Card -->
   <div class="card">
     <h2>Model Health by Time Step</h2>
-    <p class="note">Shaded rows and region are after the break at step 43, where the model stops catching fraud. Watching alert volume fall while fraud continues is a warning sign that needs no labels.</p>
+    <p class="note">Shaded rows and region are after the break at step 43, where the model almost stops catching fraud. Watching alert volume fall while fraud continues is a warning sign that needs no labels.</p>
 
     <!-- Health Chart SVG -->
     <div style="margin: 1.25rem 0;">
@@ -849,9 +1047,9 @@ PAGE = """
                 <td><b>{{ h.recall }}</b></td>
                 <td>
                   {% if h.after_break %}
-                  <span style="color: #dc2626; font-size: 0.8rem; font-weight: 700;">⚠️ Concept Drift (Recall Collapse)</span>
+                  <span class="text-danger" style="font-size: 0.8rem; font-weight: 700;">⚠️ Concept Drift (Recall Collapse)</span>
                   {% else %}
-                  <span style="color: #16a34a; font-size: 0.8rem; font-weight: 600;">Normal Detection</span>
+                  <span class="text-success" style="font-size: 0.8rem; font-weight: 600;">Normal Detection</span>
                   {% endif %}
                 </td>
               </tr>
@@ -896,6 +1094,7 @@ def index():
                     i = position[node]
                     score = float(prob[i])
                     explanation = explain(i)
+                    neighbors, total_neighbors = get_neighbors(node)
                     result = {
                         "node": node,
                         "step": int(steps[i]),
@@ -906,6 +1105,7 @@ def index():
                         "truth": int(y[i]),
                         "explanation": explanation,
                         "gauge_svg": render_gauge_svg(score, THRESHOLD),
+                        "neighbor_svg": render_neighborhood_svg(node, score, neighbors, total_neighbors),
                         "shap_svg": render_shap_svg(explanation),
                     }
 

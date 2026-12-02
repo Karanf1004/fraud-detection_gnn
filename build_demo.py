@@ -20,7 +20,8 @@ rf = RandomForestClassifier(
 rf.fit(X[train_mask], y[train_mask])
 
 ids = np.where(test_mask)[0]                       # node IDs of the test transactions
-prob = rf.predict_proba(X[ids])[:, 1]
+all_prob = rf.predict_proba(X)[:, 1]
+prob = all_prob[ids]
 
 # How connected is each transaction? (a simple graph fact to show in the app)
 src, dst = graph.edge_index.numpy()
@@ -39,5 +40,8 @@ np.savez_compressed(
     prob=prob,
     in_deg=in_deg,
     out_deg=out_deg,
+    edge_src=src,
+    edge_dst=dst,
+    all_prob=all_prob,
 )
 print("Saved model and", len(ids), "test transactions")
