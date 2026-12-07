@@ -1,0 +1,16 @@
+model,params,val_pr_auc,val_threshold,best_epoch,selected,seconds
+Logistic Regression,"class_weight=balanced, max_iter=1000",0.551045,0.868694,,True,1.21
+Random Forest,"n_estimators=100, min_samples_leaf=1",0.988761,0.38,,False,4.55
+Random Forest,"n_estimators=100, min_samples_leaf=3",0.984249,0.518353,,False,4.1
+Random Forest,"n_estimators=300, min_samples_leaf=1",0.988941,0.44,,True,12.35
+Random Forest,"n_estimators=300, min_samples_leaf=3",0.985508,0.535468,,False,12.92
+GCN,"hidden=32, lr=0.01, dropout=0.3, epochs=40",0.751457,0.921632,40.0,False,62.59
+GCN,"hidden=32, lr=0.01, dropout=0.5, epochs=40",0.742973,0.904938,40.0,False,64.25
+GCN,"hidden=32, lr=0.005, dropout=0.3, epochs=50",0.736602,0.859852,50.0,False,55.66
+GCN,"hidden=32, lr=0.005, dropout=0.5, epochs=50",0.720589,0.870043,50.0,False,51.99
+GCN,"hidden=64, lr=0.01, dropout=0.3, epochs=180",0.801065,0.863562,180.0,False,256.89
+GCN,"hidden=64, lr=0.01, dropout=0.5, epochs=200",0.800944,0.844112,200.0,False,252.12
+GCN,"hidden=64, lr=0.005, dropout=0.3, epochs=190",0.773703,0.907303,190.0,False,277.09
+GCN,"hidden=64, lr=0.005, dropout=0.5, epochs=200",0.773863,0.89593,200.0,False,184.34
+GCN,"hidden=128, lr=0.01, dropout=0.3, epochs=110",0.805985,0.87836,110.0,False,252.66
+GCN,"hidden=128, lr=0.01, dropout=0.5, epochs=120",0.792557,0.864744,120.0,False,266.61
